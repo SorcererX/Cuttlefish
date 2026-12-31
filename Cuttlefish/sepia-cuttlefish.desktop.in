@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Cuttlefish
+GenericName=Camera viewer
+Comment=Shows a SepiaStream camera stream, with the settings of the cameras SensorInterface opens
+Exec=@CMAKE_INSTALL_PREFIX@/bin/Cuttlefish --input_name ASI_0
+Icon=sepia-cuttlefish
+Terminal=false
+Categories=Science;Astronomy;
