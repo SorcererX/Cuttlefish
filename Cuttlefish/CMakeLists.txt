@@ -28,30 +28,12 @@ else()
     set(IMGUI_BACKENDS_DIR /usr/share/doc/libimgui-dev/examples/backends CACHE PATH "Folder with imgui_impl_glfw.cpp and imgui_impl_opengl3.cpp")
     find_path(IMGUI_BACKENDS_INCLUDE_DIR imgui_impl_glfw.h HINTS ${IMGUI_INCLUDE_DIRS} PATH_SUFFIXES backends REQUIRED)
 endif()
-set(SEPIA_PREFIX /usr/local CACHE PATH "Install prefix of SepiaStream, SepiaComm and SepiaCore")
-
-# SepiaStream and SepiaComm are installed as static libraries without CMake files: Sepia::Stream and Sepia::Comm add
-# their headers and the libraries they need.
-add_library(Sepia::Stream INTERFACE IMPORTED)
-target_include_directories(Sepia::Stream INTERFACE ${SEPIA_PREFIX}/include)
-target_link_libraries(Sepia::Stream INTERFACE ${SEPIA_PREFIX}/lib/libSepiaStream.a Threads::Threads)
-if(WIN32)
-    target_link_libraries(Sepia::Stream INTERFACE ws2_32)
-elseif(NOT APPLE)
-    target_link_libraries(Sepia::Stream INTERFACE rt)
-endif()
-add_library(Sepia::Comm INTERFACE IMPORTED)
-target_link_libraries(Sepia::Comm INTERFACE ${SEPIA_PREFIX}/lib/libSepiaComm.a cppzmq yaml-cpp::yaml-cpp protobuf::libprotobuf flatbuffers::flatbuffers Sepia::Stream)
-if(MINGW)
-    # ZeroMQ built with MinGW uses winpthread; as a link option, so the compiler adds it after ZeroMQ.
-    target_link_options(Sepia::Comm INTERFACE -pthread)
-endif()
-
-# The camera protocol SensorInterface speaks, installed by SepiaCore.
-set(CAMERA_MSGS_PROTO ${SEPIA_PREFIX}/share/sepia/camera_msgs.proto CACHE FILEPATH "SepiaCore's camera_msgs.proto")
-if(NOT EXISTS ${CAMERA_MSGS_PROTO})
-    message(FATAL_ERROR "Cuttlefish: no camera_msgs.proto at ${CAMERA_MSGS_PROTO}: install SepiaCore, or set CAMERA_MSGS_PROTO")
-endif()
+# SepiaStream, SepiaComm and SepiaCore's CMake package files: Sepia::Stream, Sepia::Comm and the camera protocol
+# SensorInterface speaks. Installed elsewhere than /usr/local: -DCMAKE_PREFIX_PATH=<their prefix>.
+find_package(SepiaStream REQUIRED)
+find_package(SepiaComm REQUIRED)
+find_package(SepiaCore REQUIRED)
+set(CAMERA_MSGS_PROTO ${SepiaCore_CAMERA_MSGS_PROTO} CACHE FILEPATH "SepiaCore's camera_msgs.proto")
 PROTOBUF_GENERATE_CPP(PROTO_SRCS PROTO_HDRS ${CAMERA_MSGS_PROTO})
 add_executable(${PROJECT_NAME}
     src/main.cpp
@@ -81,6 +63,7 @@ if(MINGW)
 endif()
 target_link_libraries(${PROJECT_NAME} PRIVATE
     Sepia::Comm
+    Sepia::Stream
     imgui::imgui
     ${OpenCV_LIBS}
     Demosaic

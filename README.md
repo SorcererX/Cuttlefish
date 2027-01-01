@@ -14,11 +14,12 @@ minimap, darks, FITS capture, and live stacking.
 
 ## Building
 
-Needs SepiaStream, SepiaComm and SepiaCore installed (SepiaCore installs `share/sepia/camera_msgs.proto`), and
-OpenCV, GLFW, Dear ImGui (`libimgui-dev`), protobuf, ZeroMQ and yaml-cpp.
+Needs SepiaStream, SepiaComm and SepiaCore installed (CMake finds them by their package files; SepiaCore's gives
+`camera_msgs.proto`), and OpenCV, GLFW, Dear ImGui (`libimgui-dev`), protobuf, ZeroMQ and yaml-cpp. Installed
+elsewhere than `/usr/local`, add `-DCMAKE_PREFIX_PATH=<their prefix>`.
 
 ```sh
-cmake -S . -B build -DSEPIA_PREFIX=<SepiaStream/SepiaComm/SepiaCore prefix>
+cmake -S . -B build
 cmake --build build
 cmake --install build
 ```
