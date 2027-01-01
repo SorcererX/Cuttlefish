@@ -46,7 +46,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <deque>
 #include <cstdio>
 #include <iostream>
-#include <linux/videodev2.h>
+#include <sepia/pixelformat.h>
 #include <sepia/comm2/imguimessagereceiver.h>
 #include <sepia/comm2/scopedmessagesender.h>
 #include <opencv2/core.hpp>

@@ -6,7 +6,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
-#include <linux/videodev2.h>
+#include <sepia/pixelformat.h>
 #include <sepia/reader.h>
 
 namespace
@@ -318,7 +318,12 @@ std::string writeFits( const std::string& a_path, const cv::Mat& a_image, uint32
 
 std::string captureFolder()
 {
+    // HOME, or on Windows (where it is not set) USERPROFILE, whose Pictures folder is also the user's.
     const char* home = std::getenv( "HOME" );
+    if( !home )
+    {
+        home = std::getenv( "USERPROFILE" );
+    }
     const std::filesystem::path folder = std::filesystem::path( home ? home : "." ) / "Pictures" / "Cuttlefish";
     std::error_code error;
     std::filesystem::create_directories( folder, error );
@@ -700,12 +705,10 @@ void Recorder::write()
         std::fwrite( fields.data(), 1, 4, file );
         if( !times.empty() )
         {
-            // The local time from the UTC one, by the offset now.
-            const std::time_t now = std::time( nullptr );
-            std::tm local{};
-            localtime_r( &now, &local );
+            // UTC in both DateTime (local time to some, UTC in the SER V3b document) and DateTime_UTC: readers go by
+            // UTC, and a DateTime of 0 would tell them that there are no frame times after the frames.
             std::vector< uint8_t > dates( 16 );
-            put64( dates, 0, times[ 0 ] + uint64_t( int64_t( local.tm_gmtoff ) * 10000000LL ) );
+            put64( dates, 0, times[ 0 ] );
             put64( dates, 8, times[ 0 ] );
             std::fseek( file, 162, SEEK_SET );
             std::fwrite( dates.data(), 1, 16, file );

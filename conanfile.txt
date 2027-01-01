@@ -1,0 +1,44 @@
+# Dependencies for builds that do not use the system's packages (e.g. Windows), with SepiaComm's profiles:
+#   conan install . -pr:h <SepiaComm>/conan/mingw-w64-x86_64 -pr:b default --build=missing -of <build folder>
+#   cmake -S . -B <build folder> -DCMAKE_TOOLCHAIN_FILE=<build folder>/build/Release/generators/conan_toolchain.cmake
+[requires]
+protobuf/3.21.12
+zeromq/4.3.5
+cppzmq/4.10.0
+yaml-cpp/0.8.0
+flatbuffers/23.5.26
+glfw/3.4
+imgui/1.92.2b
+opencv/4.12.0
+[tool_requires]
+protobuf/3.21.12
+[options]
+# OpenCV: only what Cuttlefish uses (core, imgproc and video; calib3d, features2d and flann come with video).
+opencv/*:dnn=False
+opencv/*:gapi=False
+opencv/*:highgui=False
+opencv/*:imgcodecs=False
+opencv/*:ml=False
+opencv/*:objdetect=False
+opencv/*:photo=False
+opencv/*:stitching=False
+opencv/*:videoio=False
+opencv/*:with_jpeg=False
+opencv/*:with_png=False
+opencv/*:with_tiff=False
+opencv/*:with_webp=False
+opencv/*:with_openexr=False
+opencv/*:with_jpeg2000=False
+opencv/*:with_ffmpeg=False
+opencv/*:with_tesseract=False
+opencv/*:with_quirc=False
+opencv/*:with_protobuf=False
+opencv/*:with_flatbuffers=False
+opencv/*:with_eigen=False
+opencv/*:with_wayland=False
+opencv/*:with_msmf=False
+[generators]
+CMakeDeps
+CMakeToolchain
+[layout]
+cmake_layout

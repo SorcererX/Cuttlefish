@@ -3,11 +3,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <linux/videodev2.h>
+#include <sepia/pixelformat.h>
 #include <opencv2/imgproc.hpp>
 #include <optional>
 #include <sepia/reader.h>
-#include <sys/stat.h>
 
 namespace
 {
@@ -929,13 +928,6 @@ namespace
         a_field.m_valid = true;
         a_field.m_ms = std::chrono::duration< double, std::milli >( Clock::now() - started ).count();
     }
-
-    // The stream's file: it gets a new inode when its writer creates the stream anew. 0 if it does not exist.
-    ino_t inodeOf( const std::string& a_name )
-    {
-        struct stat desc;
-        return stat( ( "/dev/shm/" + a_name ).c_str(), &desc ) == 0 ? desc.st_ino : 0;
-    }
 }
 
 FrameSource::FrameSource( const std::string& a_name )
@@ -1097,7 +1089,6 @@ void FrameSource::run()
 {
     std::unique_ptr< sepia::Reader > reader;
     std::string name;
-    ino_t inode = 0;
     uint64_t last = 0;
     uint64_t serial = 0;
     ViewFrame work;
@@ -1121,16 +1112,14 @@ void FrameSource::run()
         {
             m_state = State::WaitingForStream;
             m_inputFps = 0;
-            const ino_t current = inodeOf( name );
-            auto opened = current ? std::make_unique< sepia::Reader >( name, 0 ) : nullptr;
-            if( !opened || !opened->isOpen() )
+            auto opened = std::make_unique< sepia::Reader >( name, 0 );
+            if( !opened->isOpen() )
             {
                 std::this_thread::sleep_for( std::chrono::milliseconds( 200 ) );
                 continue;
             }
 
             reader = std::move( opened );
-            inode = current;
             last = 0;
             lastFrame = Clock::now();
             m_state = State::WaitingForFrames;
@@ -1144,11 +1133,13 @@ void FrameSource::run()
             {
                 m_state = State::WaitingForFrames;
                 m_inputFps = 0;
-                // Removed, or created anew by a restarted writer: open it again.
-                if( inodeOf( name ) != inode )
-                {
-                    reader.reset();
-                }
+            }
+
+            // Removed, or replaced by a restarted writer: open it again. At once, as on Windows the writer can only
+            // make the new one once its readers have let go of the old one.
+            if( reader->isRemoved() )
+            {
+                reader.reset();
             }
 
             continue;
