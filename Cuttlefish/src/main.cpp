@@ -41,6 +41,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <algorithm>
 #include <filesystem>
 #include <atomic>
+#include <cfloat>
+#include <climits>
 #include <cmath>
 #include <csignal>
 #include <deque>
@@ -208,6 +210,20 @@ namespace
         bool m_customSaturation = false;
         int m_saturationLevel = 0;
         bool m_crosshair = false;
+        // The profile along the crosshair shown beside the image (see drawProfile()): none (0), the horizontal one
+        // along its row (1) or the vertical one along its column (2); for Bayer images, those of the 2x2 blocks along
+        // its pair of rows (3) or columns (4), red, green and blue, instead of the samples (their two colours).
+        int m_profile = 0;
+
+        bool horizontalProfile() const
+        {
+            return m_profile == 1 || m_profile == 3;
+        }
+
+        bool profileBlocks() const
+        {
+            return m_profile >= 3;
+        }
         bool m_circles = false;
         // The pixels around the mouse, enlarged m_loupeZoom times, beside it.
         bool m_loupe = false;
@@ -907,6 +923,25 @@ namespace
         int m_image;
     };
 
+    // The colours of a Bayer fourcc's 2x2 block, in row order (RGGB when it is not one of the four layouts).
+    const char* bayerLayout( uint32_t a_fourcc )
+    {
+        switch( a_fourcc )
+        {
+            case V4L2_PIX_FMT_SGRBG8:
+            case V4L2_PIX_FMT_SGRBG16:
+                return "GRBG";
+            case V4L2_PIX_FMT_SBGGR8:
+            case V4L2_PIX_FMT_SBGGR16:
+                return "BGGR";
+            case V4L2_PIX_FMT_SGBRG8:
+            case V4L2_PIX_FMT_SGBRG16:
+                return "GBRG";
+            default:
+                return "RGGB";
+        }
+    }
+
     // The values of a pixel of a_raw, with its colour where it has one (Bayer: the sample's colour in its 2x2 block).
     std::string valuesText( const cv::Mat& a_raw, uint32_t a_fourcc, int a_x, int a_y )
     {
@@ -925,27 +960,7 @@ namespace
             }
             else
             {
-                static const char* const sm_layouts[] = { "RGGB", "GRBG", "BGGR", "GBRG" };
-                int layout = 0;
-                switch( a_fourcc )
-                {
-                    case V4L2_PIX_FMT_SGRBG8:
-                    case V4L2_PIX_FMT_SGRBG16:
-                        layout = 1;
-                        break;
-                    case V4L2_PIX_FMT_SBGGR8:
-                    case V4L2_PIX_FMT_SBGGR16:
-                        layout = 2;
-                        break;
-                    case V4L2_PIX_FMT_SGBRG8:
-                    case V4L2_PIX_FMT_SGBRG16:
-                        layout = 3;
-                        break;
-                    default:
-                        break;
-                }
-
-                std::snprintf( text, sizeof( text ), "%c %u", sm_layouts[ layout ][ ( a_y & 1 ) * 2 + ( a_x & 1 ) ], value( 0 ) );
+                std::snprintf( text, sizeof( text ), "%c %u", bayerLayout( a_fourcc )[ ( a_y & 1 ) * 2 + ( a_x & 1 ) ], value( 0 ) );
             }
         }
         else
@@ -955,6 +970,205 @@ namespace
         }
 
         return text;
+    }
+
+    // A profile along the crosshair through an image shown from a_min to a_max on the screen (a_cross: where the
+    // crosshair crosses, as a fraction of its width and height), drawn in a strip beside the image area lined up with
+    // it, over the part of the image in view (a_viewMin to a_viewMax): the horizontal one (a_horizontal), the values
+    // of the crosshair's row, in a strip under the image area (a_stripMin to a_stripMax) rising up; else the vertical
+    // one, those of its column, in a strip to its right rising to the right. One line per colour, scaled to the lowest
+    // and highest value in view. Bayer images: each sample of the row or column in its own colour, so its two; or with
+    // a_blocks, the 2x2 blocks along the pair of rows or columns the crosshair is in, red, green (the two averaged)
+    // and blue, at half the resolution.
+    void drawProfile( ImDrawList* a_draw, const ViewImage& a_image, bool a_horizontal, bool a_blocks, const ImVec2& a_cross,
+                      const ImVec2& a_min, const ImVec2& a_max, const ImVec2& a_viewMin, const ImVec2& a_viewMax,
+                      const ImVec2& a_stripMin, const ImVec2& a_stripMax, float a_scale )
+    {
+        const cv::Mat& raw = a_image.m_raw;
+        if( raw.empty() || ( raw.depth() != CV_8U && raw.depth() != CV_16U ) )
+        {
+            return;
+        }
+
+        // The span of the image along the profile that is in view, on the screen.
+        const float spanFrom = a_horizontal ? std::max( { a_min.x, a_viewMin.x, a_stripMin.x } ) : std::max( { a_min.y, a_viewMin.y, a_stripMin.y } );
+        const float spanTo = a_horizontal ? std::min( { a_max.x, a_viewMax.x, a_stripMax.x } ) : std::min( { a_max.y, a_viewMax.y, a_stripMax.y } );
+        if( spanTo <= spanFrom )
+        {
+            return;
+        }
+
+        const int row = std::clamp( static_cast< int >( std::floor( a_cross.y * raw.rows ) ), 0, raw.rows - 1 );
+        const int column = std::clamp( static_cast< int >( std::floor( a_cross.x * raw.cols ) ), 0, raw.cols - 1 );
+        // Along the profile: its samples, where the image starts on the screen, and the screen pixels per sample;
+        // across it: the row or column, and how many there are.
+        const int samples = a_horizontal ? raw.cols : raw.rows;
+        const float start = a_horizontal ? a_min.x : a_min.y;
+        const float pixel = a_horizontal ? ( a_max.x - a_min.x ) / raw.cols : ( a_max.y - a_min.y ) / raw.rows;
+        const int across = a_horizontal ? row : column;
+        const int acrossCount = a_horizontal ? raw.rows : raw.cols;
+        const auto value = [ & ]( int a_along, int a_across, int a_channel ) -> unsigned int
+        {
+            const int x = a_horizontal ? a_along : a_across;
+            const int y = a_horizontal ? a_across : a_along;
+            return raw.depth() == CV_16U ? raw.ptr< uint16_t >( y )[ x * raw.channels() + a_channel ]
+                                         : raw.ptr< uint8_t >( y )[ x * raw.channels() + a_channel ];
+        };
+
+        const auto colourOf = []( char a_colour )
+        {
+            switch( a_colour )
+            {
+                case 'R':
+                    return IM_COL32( 255, 90, 90, 235 );
+                case 'G':
+                    return IM_COL32( 90, 230, 90, 235 );
+                case 'B':
+                    return IM_COL32( 110, 150, 255, 235 );
+                default:
+                    return IM_COL32( 235, 235, 235, 235 );
+            }
+        };
+
+        // A line of values: its colour and channel, which samples along the profile (from m_first, every m_step), and
+        // the cells averaged for each (along and across from that sample and the first row or column).
+        struct Line
+        {
+            ImU32 m_colour;
+            int m_channel;
+            int m_first;
+            int m_step;
+            std::vector< std::pair< int, int > > m_cells;
+        };
+
+        std::vector< Line > lines;
+        int first = across;
+        int count = 1;
+        const bool bayer = raw.channels() == 1 && a_image.m_fourcc != V4L2_PIX_FMT_GREY && a_image.m_fourcc != V4L2_PIX_FMT_Y16 && a_image.m_fourcc != 0;
+        if( raw.channels() >= 3 )
+        {
+            const bool rgb = a_image.m_fourcc == V4L2_PIX_FMT_RGB24;
+            lines = { { colourOf( 'R' ), rgb ? 0 : 2, 0, 1, { { 0, 0 } } },
+                      { colourOf( 'G' ), 1, 0, 1, { { 0, 0 } } },
+                      { colourOf( 'B' ), rgb ? 2 : 0, 0, 1, { { 0, 0 } } } };
+        }
+        else if( !bayer )
+        {
+            lines = { { colourOf( ' ' ), 0, 0, 1, { { 0, 0 } } } };
+        }
+        else if( a_blocks && acrossCount >= 2 && samples >= 2 )
+        {
+            // The block's colours: each from its cells (y and x in the block, so along and across the other way round
+            // for a column).
+            const char* layout = bayerLayout( a_image.m_fourcc );
+            first = std::min( across & ~1, ( acrossCount - 2 ) & ~1 );
+            count = 2;
+            for( const char colour : { 'R', 'G', 'B' } )
+            {
+                Line line{ colourOf( colour ), 0, 0, 2, {} };
+                for( int cell = 0; cell < 4; cell++ )
+                {
+                    if( layout[ cell ] == colour )
+                    {
+                        const int y = cell / 2;
+                        const int x = cell % 2;
+                        line.m_cells.push_back( a_horizontal ? std::make_pair( x, y ) : std::make_pair( y, x ) );
+                    }
+                }
+
+                lines.push_back( line );
+            }
+        }
+        else
+        {
+            // Along a row the block's two colours of that row alternate, along a column those of that column.
+            const char* layout = bayerLayout( a_image.m_fourcc );
+            for( int at = 0; at < 2; at++ )
+            {
+                const char colour = a_horizontal ? layout[ ( row & 1 ) * 2 + at ] : layout[ at * 2 + ( column & 1 ) ];
+                lines.push_back( { colourOf( colour ), 0, at, 2, { { 0, 0 } } } );
+            }
+        }
+
+        // A line's value at a sample: its cells' average.
+        const auto lineValue = [ & ]( const Line& a_line, int a_at )
+        {
+            float sum = 0.0f;
+            for( const auto& [ along, acrossBy ] : a_line.m_cells )
+            {
+                sum += static_cast< float >( value( a_at + along, first + acrossBy, a_line.m_channel ) );
+            }
+
+            return sum / static_cast< float >( a_line.m_cells.size() );
+        };
+
+        // The samples in view (the whole block for blocks), and the lowest and highest value among them.
+        const int from = std::clamp( static_cast< int >( std::floor( ( spanFrom - start ) / pixel ) ), 0, samples - 1 );
+        const int to = std::clamp( static_cast< int >( std::ceil( ( spanTo - start ) / pixel ) ), from + 1, samples );
+        const int last = count == 2 ? std::min( to, samples - 1 ) : to;
+        const auto firstOf = [ & ]( const Line& a_line )
+        {
+            return from + ( ( a_line.m_first - from ) % a_line.m_step + a_line.m_step ) % a_line.m_step;
+        };
+
+        float low = FLT_MAX;
+        float high = -FLT_MAX;
+        for( const Line& line : lines )
+        {
+            for( int at = firstOf( line ); at < last; at += line.m_step )
+            {
+                low = std::min( low, lineValue( line, at ) );
+                high = std::max( high, lineValue( line, at ) );
+            }
+        }
+
+        if( high < low )
+        {
+            return;
+        }
+
+        const float range = std::max( 1.0f, high - low );
+        const float pad = 3.0f * a_scale;
+        char text[ 96 ];
+        const char* what = a_horizontal ? ( count == 2 ? "Rows" : "Row" ) : ( count == 2 ? "Columns" : "Column" );
+        // The vertical strip is narrow: its range goes on a second line.
+        const char* between = a_horizontal ? ": " : "\n";
+        if( count == 2 )
+        {
+            std::snprintf( text, sizeof( text ), "%s %d-%d%s%s%g to %g", what, first, first + 1, a_horizontal ? ", 2x2 blocks" : "", between, low, high );
+        }
+        else
+        {
+            std::snprintf( text, sizeof( text ), "%s %d%s%g to %g", what, first, between, low, high );
+        }
+
+        // Across the strip: where the lowest and highest values go (horizontal: below the label, which it keeps clear).
+        const float base = a_horizontal ? a_stripMax.y - pad : a_stripMin.x + pad;
+        const float top = a_horizontal ? a_stripMin.y + ImGui::GetTextLineHeight() + 2 * pad : a_stripMax.x - pad;
+        a_draw->PushClipRect( a_horizontal ? ImVec2( spanFrom, a_stripMin.y ) : ImVec2( a_stripMin.x, spanFrom ),
+                              a_horizontal ? ImVec2( spanTo, a_stripMax.y ) : ImVec2( a_stripMax.x, spanTo ), true );
+        // Each value at its sample's middle (a block's for blocks).
+        const float middle = count == 2 ? 1.0f : 0.5f;
+        std::vector< ImVec2 > points;
+        for( const Line& line : lines )
+        {
+            points.clear();
+            for( int at = firstOf( line ); at < last; at += line.m_step )
+            {
+                const float along = start + ( at + middle ) * pixel;
+                const float height = base + ( lineValue( line, at ) - low ) / range * ( top - base );
+                points.push_back( a_horizontal ? ImVec2( along, height ) : ImVec2( height, along ) );
+            }
+
+            a_draw->AddPolyline( points.data(), static_cast< int >( points.size() ), line.m_colour, ImDrawFlags_None, a_scale );
+        }
+
+        // The label at the top left, on a shade where it may cross the lines (vertical).
+        const ImVec2 at = a_horizontal ? ImVec2( spanFrom + pad, a_stripMin.y + pad ) : ImVec2( a_stripMin.x + pad, spanFrom + pad );
+        const ImVec2 size = ImGui::CalcTextSize( text );
+        a_draw->AddRectFilled( ImVec2( at.x - pad, at.y - pad ), ImVec2( at.x + size.x + pad, at.y + size.y + pad ), IM_COL32( 0, 0, 0, 150 ) );
+        a_draw->AddText( at, IM_COL32( 235, 235, 235, 255 ), text );
+        a_draw->PopClipRect();
     }
 
     // The value of a pixel as it came from the stream; also less the dark frame while that is subtracted, or the
@@ -1531,6 +1745,12 @@ namespace
         if( ImGui::IsKeyPressed( ImGuiKey_X, false ) )
         {
             a_viewer.m_crosshair = !a_viewer.m_crosshair;
+        }
+
+        // Off, horizontal, vertical, their 2x2 blocks, off again.
+        if( ImGui::IsKeyPressed( ImGuiKey_G, false ) )
+        {
+            a_viewer.m_profile = ( a_viewer.m_profile + 1 ) % 5;
         }
 
         if( ImGui::IsKeyPressed( ImGuiKey_Escape, false ) )
@@ -2166,6 +2386,16 @@ namespace
 
         ImGui::SetItemTooltip( "Moves the crosshair and circles back to the image's centre" );
         ImGui::TextDisabled( "Ctrl+click: move their centre there" );
+        ImGui::TextUnformatted( "Profile (G)" );
+        ImGui::SameLine();
+        static const char* const sm_profiles[] = { "Off", "Horizontal", "Vertical", "Horizontal, 2x2 blocks", "Vertical, 2x2 blocks" };
+        ImGui::SetNextItemWidth( -FLT_MIN );
+        ImGui::Combo( "##profile", &a_viewer.m_profile, sm_profiles, IM_ARRAYSIZE( sm_profiles ) );
+        ImGui::SetItemTooltip( "The values along the crosshair's row (horizontal, in a strip under the image) or column\n"
+                               "(vertical, in a strip to its right), lined up with the image, as they came from the camera,\n"
+                               "one line per colour, scaled to the values in view. Colour cameras show each sample of the\n"
+                               "row or column, so its two colours; with 2x2 blocks, the Bayer blocks along the pair of rows\n"
+                               "or columns the crosshair is in: red, green (the two averaged) and blue, at half the resolution" );
         ImGui::Checkbox( "Loupe (L)", &a_viewer.m_loupe );
         ImGui::SetItemTooltip( "Shows the pixels around the mouse enlarged, beside it" );
         if( a_viewer.m_measureImage >= 0 )
@@ -2486,6 +2716,20 @@ namespace
         ImVec2 available = ImGui::GetContentRegionAvail();
         available.x = std::max( 1.0f, available.x - a_reserve );
         available.y = std::max( 1.0f, available.y - a_bottom );
+        // The profile's strip: under the image area (horizontal) or to its right (vertical), lined up with it.
+        const ImVec2 area = available;
+        const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
+        const bool profile = a_viewer.m_profile != 0;
+        const bool horizontalProfile = profile && a_viewer.horizontalProfile();
+        const float strip = !profile ? 0.0f : horizontalProfile ? 130.0f * a_scale : 170.0f * a_scale;
+        if( profile && horizontalProfile )
+        {
+            available.y = std::max( 1.0f, available.y - strip - spacing.y );
+        }
+        else if( profile )
+        {
+            available.x = std::max( 1.0f, available.x - strip - spacing.x );
+        }
         if( a_viewer.m_fit && total.x > 0 && total.y > 0 )
         {
             a_viewer.m_zoom = std::max( 0.001f, std::min( available.x / total.x, available.y / total.y ) );
@@ -2493,6 +2737,28 @@ namespace
 
         const float zoom = a_viewer.m_zoom;
         const ImVec2 shown( total.x * zoom, total.y * zoom );
+        // With a profile, the image area is no bigger than the image, so the strip is right beside it and as long as
+        // it, and the two are centred together in the space (what follows is kept in place after them).
+        ImVec2 spare( 0.0f, 0.0f );
+        if( a_viewer.m_profile != 0 )
+        {
+            if( shown.x + 1.0f < available.x )
+            {
+                spare.x = std::floor( ( available.x - shown.x - 1.0f ) / 2 );
+                available.x = std::ceil( shown.x ) + 1.0f;
+            }
+
+            if( shown.y + 1.0f < available.y )
+            {
+                spare.y = std::floor( ( available.y - shown.y - 1.0f ) / 2 );
+                available.y = std::ceil( shown.y ) + 1.0f;
+            }
+
+            ImGui::SetCursorPos( ImVec2( ImGui::GetCursorPosX() + spare.x, ImGui::GetCursorPosY() + spare.y ) );
+        }
+
+        const ImVec2 areaPos = ImGui::GetCursorScreenPos();
+
         // The image is centred when smaller than the area.
         const ImVec2 margin( std::max( 0.0f, ( available.x - shown.x ) / 2 ), std::max( 0.0f, ( available.y - shown.y ) / 2 ) );
         ImGui::SetNextWindowContentSize( ImVec2( shown.x + 2 * margin.x, shown.y + 2 * margin.y ) );
@@ -2506,8 +2772,10 @@ namespace
                            ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         ImGui::SetCursorScreenPos( ImVec2( origin.x + margin.x, origin.y + margin.y ) );
-        // Where each image is on the screen.
+        // Where each image is on the screen, and the part of the image area in view (less its scroll bars).
         ImDrawList* overlay = ImGui::GetWindowDrawList();
+        const ImVec2 viewMin = overlay->GetClipRectMin();
+        const ImVec2 viewMax = overlay->GetClipRectMax();
         std::vector< std::pair< ImVec2, ImVec2 > > places;
         // Screen pixels per pixel of each image.
         std::vector< float > zooms;
@@ -2555,16 +2823,21 @@ namespace
         };
 
         const ImGuiIO& io = ImGui::GetIO();
-        // The crosshair and the circles, each on its own, around the same centre (a place in the view).
-        if( a_viewer.m_crosshair || a_viewer.m_circles )
+        // The crosshair and the circles, each on its own, around the same centre (a place in the view); a profile shows
+        // the crosshair's line it follows.
+        if( a_viewer.m_crosshair || a_viewer.m_profile != 0 || a_viewer.m_circles )
         {
             const ImU32 colour = IM_COL32( 255, 70, 70, 210 );
             for( const auto& [ min, max ] : places )
             {
                 const ImVec2 centre( min.x + a_viewer.m_crossCentre.x * ( max.x - min.x ), min.y + a_viewer.m_crossCentre.y * ( max.y - min.y ) );
-                if( a_viewer.m_crosshair )
+                if( a_viewer.m_crosshair || ( a_viewer.m_profile != 0 && a_viewer.horizontalProfile() ) )
                 {
                     overlay->AddLine( ImVec2( min.x, centre.y ), ImVec2( max.x, centre.y ), colour, a_scale );
+                }
+
+                if( a_viewer.m_crosshair || ( a_viewer.m_profile != 0 && !a_viewer.horizontalProfile() ) )
+                {
                     overlay->AddLine( ImVec2( centre.x, min.y ), ImVec2( centre.x, max.y ), colour, a_scale );
                 }
 
@@ -2835,6 +3108,42 @@ namespace
         }
 
         ImGui::EndChild();
+
+        // The profile along the crosshair in its strip: the horizontal one of each image under it; the vertical one of
+        // the selected image, or of the first without a selection (images side by side share the rows).
+        if( a_viewer.m_profile != 0 )
+        {
+            const bool horizontal = a_viewer.horizontalProfile();
+            ImGui::SetCursorScreenPos( horizontal ? ImVec2( areaPos.x, areaPos.y + available.y + spacing.y )
+                                                  : ImVec2( areaPos.x + available.x + spacing.x, areaPos.y ) );
+            ImGui::BeginChild( "profile", horizontal ? ImVec2( available.x, strip ) : ImVec2( strip, available.y ), ImGuiChildFlags_Borders,
+                               ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse );
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            const ImVec2 stripMin = draw->GetClipRectMin();
+            const ImVec2 stripMax = draw->GetClipRectMax();
+            size_t only = 0;
+            for( size_t i = 0; i < a_shown.size(); i++ )
+            {
+                only = a_shown[ i ].m_image == a_viewer.m_selectionImage ? i : only;
+            }
+
+            for( size_t i = 0; i < places.size(); i++ )
+            {
+                const int image = a_shown[ i ].m_image;
+                if( ( !horizontal && i != only ) || image < 0 || image >= int( a_frame.m_images.size() ) )
+                {
+                    continue;
+                }
+
+                drawProfile( draw, a_frame.m_images[ image ], horizontal, a_viewer.profileBlocks(), a_viewer.m_crossCentre, places[ i ].first, places[ i ].second,
+                             viewMin, viewMax, stripMin, stripMax, a_scale );
+            }
+
+            ImGui::EndChild();
+            // What follows goes after the whole space, as without a profile.
+            ImGui::SetCursorScreenPos( ImVec2( areaPos.x - spare.x, areaPos.y - spare.y ) );
+            ImGui::Dummy( area );
+        }
     }
 }
 
